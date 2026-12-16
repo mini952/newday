@@ -16,7 +16,7 @@ The core pillars this project is being built toward:
 3. **Nothing falls through the cracks** — Backlog, Someday, Future, drift/overdue
    indicators, soft delete, and JSON export/import keep the whole picture visible.
 
-This repository is currently at **v1.9.3** (shipped). See `PROJECT_PLAN.md` for the
+This repository is currently at **v1.9.3** (shipped). Branch v1.9.4-tab-scroll holds **v1.9.4** (narrow-window tab row fix), not yet merged. See `PROJECT_PLAN.md` for the
 status block, the full changelog, and what's parked for future versions.
 
 ---

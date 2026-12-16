@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 
 /**
- * NewDay Notebook v1.9.3
+ * NewDay Notebook v1.9.4
  * A daily task management app with Daily/Future Notebook workflow,
  * multi-tag system, task database, and tag database.
  * Features: Ongoing tasks with sort (custom/priority/recent),
@@ -85,6 +85,12 @@ import { useState, useRef, useCallback, useEffect } from "react";
  * Database" (internal tab ids are unchanged). The active tab and the page
  * are one folder-style shape on a light gray background (TabOutline).
  * Task Database columns re-spaced so Completed/Deleted don't run together.
+ * v1.9.4: narrow-window tab row. The five tabs scroll sideways in their own
+ * strip (hidden scrollbar, soft fade at an edge while tabs are hidden past
+ * it); status, version and the menu stay pinned on the right; below 700px the
+ * sync text shrinks to its colored dot (full text stays in the tooltip). The
+ * active tab outline follows the strip, and the active tab scrolls into view.
+ * At 720px and wider nothing changes.
  * v1.9.3: Future Notebook repeat-type filter. Pills (All | Daily Weekly
  * Monthly Quarterly Yearly) beside the Upcoming header hide recurring
  * instances by their template's frequency in both Upcoming and Future
@@ -109,7 +115,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 const TEST_MODE = false;
 
 // Shown in the header and compared against the deployed page to offer a reload.
-const APP_VERSION = "1.9.3";
+const APP_VERSION = "1.9.4";
 
 /* ═══════════════════════════════════════════
    DATA MODEL & HELPERS
@@ -5990,7 +5996,33 @@ function tabOutlinePaths(g, r) {
   return { stroke: d, fill: d + " Z", height: B, flush };
 }
 
-function TabOutline({ rowRef, activeRef, activeTab, pageWidth }) {
+// v1.9.4: show a soft fade at a strip edge only when tabs are hidden past it.
+function updateStripEdges(strip) {
+  if (!strip || !strip.parentElement) return;
+  const moreL = strip.scrollLeft > 1;
+  const moreR = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+  const w = strip.parentElement;
+  const l = w.querySelector('[data-testid="tab-fade-left"]'), r = w.querySelector('[data-testid="tab-fade-right"]');
+  if (l) l.style.opacity = moreL ? "1" : "0";
+  if (r) r.style.opacity = moreR ? "1" : "0";
+  strip.dataset.moreLeft = moreL ? "true" : "false";
+  strip.dataset.moreRight = moreR ? "true" : "false";
+}
+
+const TAB_STRIP_CSS = [
+  ".nd-tab-strip { scrollbar-width: none; -ms-overflow-style: none; }",
+  ".nd-tab-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }",
+  ".nd-tab-strip > button { flex: 0 0 auto; }",
+  ".nd-tab-fade { position: absolute; top: 0; bottom: 0; width: 34px; pointer-events: none; opacity: 0; transition: opacity 0.15s; z-index: 2; }",
+  ".nd-tab-fade-right { right: 0; background: linear-gradient(to right, rgba(239,238,233,0), rgba(239,238,233,0.85) 55%, #EFEEE9 90%); }",
+  ".nd-tab-fade-left { left: 0; background: linear-gradient(to left, rgba(239,238,233,0), rgba(239,238,233,0.85) 55%, #EFEEE9 90%); }",
+  "@media (max-width: 699px) {",
+  "  .nd-sync-text { display: none; }",
+  "  [data-testid=\"sync-indicator\"] { gap: 0 !important; }",
+  "}",
+].join("\n");
+
+function TabOutline({ rowRef, activeRef, activeTab, pageWidth, stripRef }) {
   const [geo, setGeo] = useState(null);
   const measure = useCallback(() => {
     const row = rowRef.current, tab = activeRef.current;
@@ -6009,13 +6041,37 @@ function TabOutline({ rowRef, activeRef, activeTab, pageWidth }) {
       if (activeRef.current) ro.observe(activeRef.current);
     }
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure).catch(() => {});
-    return () => { window.removeEventListener("resize", measure); if (ro) ro.disconnect(); };
+    // v1.9.4: the tabs scroll sideways in their own strip on narrow windows;
+    // re-measure while it scrolls, and keep the edge fades up to date.
+    const strip = stripRef && stripRef.current;
+    const onScroll = () => { measure(); updateStripEdges(strip); };
+    if (strip) strip.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => { window.removeEventListener("resize", measure); window.removeEventListener("resize", onScroll); if (strip) strip.removeEventListener("scroll", onScroll); if (ro) ro.disconnect(); };
   }, [measure, activeTab]);
+  React.useLayoutEffect(() => { updateStripEdges(stripRef && stripRef.current); });
   if (!geo) return null;
-  const p = tabOutlinePaths(geo, TAB_RADIUS);
+  // v1.9.4: if the active tab is scrolled partly out of the strip, cut the
+  // outline's tab shape at the strip edges, but keep the page's top line.
+  let clip = "none";
+  const stripEl = stripRef && stripRef.current;
+  if (stripEl && rowRef.current) {
+    const rr = rowRef.current.getBoundingClientRect(), sr = stripEl.getBoundingClientRect();
+    const act = activeRef.current && activeRef.current.getBoundingClientRect();
+    const outR = act && act.right > sr.right + 0.5, outL = act && act.left < sr.left - 0.5;
+    const moreL = stripEl.scrollLeft > 1 || outL;
+    const moreR = stripEl.scrollLeft + stripEl.clientWidth < stripEl.scrollWidth - 1 || outR;
+    const cl = moreL ? Math.max(0, sr.left - rr.left) : 0;
+    const cr = moreR ? Math.max(0, rr.right - sr.right) : 0;
+    if (cl || cr) { const L = geo.h - 0.5; clip = "polygon(" + cl + "px 0, calc(100% - " + cr + "px) 0, calc(100% - " + cr + "px) " + L + "px, 100% " + L + "px, 100% 100%, 0 100%, 0 " + L + "px, " + cl + "px " + L + "px)"; }
+  }
+  // If the active tab is scrolled completely out of the strip, draw the plain
+  // page edge (as if the first tab were active) instead of a far-off bump.
+  const hideBump = !!(stripEl && activeRef.current && (() => { const sr = stripEl.getBoundingClientRect(), ar = activeRef.current.getBoundingClientRect(); return ar.left >= sr.right - 1 || ar.right <= sr.left + 1; })());
+  const p = tabOutlinePaths(hideBump ? { ...geo, x1: 0, x2: 0 } : geo, TAB_RADIUS);
   return (
     <svg data-testid="tab-outline" data-flush={p.flush ? "true" : "false"} width={geo.w} height={p.height} aria-hidden="true"
-      style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", zIndex: 0, overflow: "visible" }}>
+      style={{ position: "absolute", left: 0, top: 0, pointerEvents: "none", zIndex: 0, overflow: "visible", clipPath: clip }}>
       <rect x="0" y={geo.h - 1} width={geo.w} height={p.height - geo.h + 1} fill={APP_BG} />
       <path d={p.fill} fill={PAGE_BG} />
       <path d={p.stroke} fill="none" stroke={PAGE_LINE} strokeWidth="1" />
@@ -6027,6 +6083,24 @@ export default function TodoApp() {
   const [activeTab, setActiveTab] = useState("notebook");
   const tabRowRef = useRef(null);
   const activeTabRef = useRef(null);
+  const tabStripRef = useRef(null);
+  // v1.9.4: when a tab is picked (or the window changes size), scroll the strip
+  // so the active tab is fully in view.
+  useEffect(() => {
+    const strip = tabStripRef.current, tab = activeTabRef.current;
+    if (!strip || !tab) return;
+    const bring = () => {
+      if (strip.scrollWidth <= strip.clientWidth + 1) { strip.scrollLeft = 0; updateStripEdges(strip); return; }
+      const s = strip.getBoundingClientRect(), a = tab.getBoundingClientRect(), pad = 28;
+      const moreL = strip.scrollLeft > 1, moreR = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+      if (a.left < s.left + (moreL ? pad : 0)) strip.scrollLeft -= s.left - a.left + pad;
+      else if (a.right > s.right - (moreR ? pad : 0)) strip.scrollLeft += a.right - s.right + pad;
+      updateStripEdges(strip);
+    };
+    bring();
+    window.addEventListener("resize", bring);
+    return () => window.removeEventListener("resize", bring);
+  }, [activeTab]);
 
   // v1.8 Phase 2: multi-add staging state lifted here (Persistence Level A) so
   // the staged rows and mode flag survive tab switches — NotebookTab unmounts
@@ -6422,8 +6496,11 @@ export default function TodoApp() {
         </div>
       )}
       <div ref={tabRowRef} data-testid="tab-row" data-layout={activeLayout} style={{ maxWidth: pageWidth + "px", margin: "0 auto", position: "sticky", top: TEST_DATA_MODE ? "36px" : 0, backgroundColor: APP_BG, zIndex: 50, padding: "20px 8px 0 0" }}>
-        <TabOutline rowRef={tabRowRef} activeRef={activeTabRef} activeTab={activeTab} pageWidth={pageWidth} />
+        <TabOutline rowRef={tabRowRef} activeRef={activeTabRef} activeTab={activeTab} pageWidth={pageWidth} stripRef={tabStripRef} />
+        <style>{TAB_STRIP_CSS}</style>
         <div style={{ position: "relative", zIndex: 1, display: "flex", alignItems: "flex-end" }}>
+          <div className="nd-tab-strip-wrap" style={{ position: "relative", display: "flex", flex: "0 1 auto", minWidth: 0 }}>
+          <div ref={tabStripRef} data-testid="tab-strip" className="nd-tab-strip" style={{ display: "flex", alignItems: "flex-end", flex: "0 1 auto", minWidth: 0, overflowX: "auto", overflowY: "hidden" }}>
           {tabs.map((tab) => {
             const on = activeTab === tab.id;
             const [w1, ...rest] = tab.label.split(" ");
@@ -6445,6 +6522,10 @@ export default function TodoApp() {
             </button>
             );
           })}
+          </div>
+          <div data-testid="tab-fade-left" aria-hidden="true" className="nd-tab-fade nd-tab-fade-left" />
+          <div data-testid="tab-fade-right" aria-hidden="true" className="nd-tab-fade nd-tab-fade-right" />
+          </div>
           <div style={{ flex: 1 }} />
           <div ref={menuRef} style={{ position: "relative", display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px", whiteSpace: "nowrap" }}>
             {importStatus && (
@@ -6456,7 +6537,7 @@ export default function TodoApp() {
             <span data-testid="sync-indicator" data-kind={sync.status.kind} data-tone={statusTone.tone} title={sync.status.message || syncLabel.title}
               style={{ fontSize: "11px", fontWeight: 600, color: statusTone.color, display: "flex", alignItems: "center", gap: "5px", userSelect: "none" }}>
               <span data-testid="sync-dot" style={{ width: "7px", height: "7px", borderRadius: "50%", backgroundColor: statusTone.dot, display: "inline-block" }} />
-              {syncLabel.text}{syncUnsavedNote}
+              <span className="nd-sync-text">{syncLabel.text}{syncUnsavedNote}</span>
             </span>
             <span data-testid="app-version" style={{ fontSize: "10px", fontWeight: 600, color: "#C4C4C0", letterSpacing: "0.04em", userSelect: "none" }}>v{APP_VERSION}</span>
             <button data-testid="menu-button" onClick={() => setMenuOpen((o) => !o)} title="Menu" aria-haspopup="menu" aria-expanded={menuOpen}
